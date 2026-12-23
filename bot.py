@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -86,18 +87,37 @@ def bind():
 
 def trade():
     commit8 = os.environ["COMMIT8"]
+    filled = 0
     for n, (symbol, qty) in enumerate(BASKET, start=1):
-        placed = call("POST", "/v1/orders", {
-            "client_order_id": f"mf1.{commit8}.{n}", "symbol": symbol,
-            "asset_class": "stock", "side": "buy", "qty": qty,
-            "type": "market", "time_in_force": "gtc"})
+        try:
+            placed = call("POST", "/v1/orders", {
+                "client_order_id": f"mf1.{commit8}.{n}", "symbol": symbol,
+                "asset_class": "stock", "side": "buy", "qty": qty,
+                "type": "market", "time_in_force": "gtc"})
+        except urllib.error.HTTPError as exc:
+            # Session closed (pre-open) refuses every stock order with
+            # 422 session_closed + next_open; nothing is accepted, so
+            # the same tagged ids can be reused at the open.
+            print(symbol, qty, "refused", exc.code,
+                  exc.read().decode()[:200])
+            continue
         order = placed.get("order") or {}
+        if order.get("status") in ("filled", "partially_filled"):
+            filled += 1
         print(symbol, qty, order.get("status"), order.get("id"))
+    print(f"filled {filled}/{len(BASKET)} (gate: >=10)")
 
 
 def status():
     print(json.dumps(call("GET", "/v1/account"), indent=2)[:2000])
     print(json.dumps(call("GET", "/v1/positions"), indent=2)[:2000])
+    orders = call("GET", "/v1/orders").get("items", [])
+    tagged = [o for o in orders
+              if str(o.get("client_order_id", "")).startswith("mf1.")]
+    fills = [o for o in orders if o.get("asset_class") == "stock"
+             and o.get("status") in ("filled", "partially_filled")]
+    print(f"orders={len(orders)} tagged={len(tagged)} "
+          f"stock_fills={len(fills)}")
 
 
 if __name__ == "__main__":
